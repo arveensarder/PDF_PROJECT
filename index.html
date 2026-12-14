@@ -20,7 +20,7 @@ aside,main{display:flex;flex-direction:column;min-height:0;min-width:0}
 aside{border-right:1px solid var(--line)}
 header{display:flex;align-items:center;gap:12px;padding:12px 16px;min-height:66px}
 header b{flex:1}
-input[type=text],input[type=search]{background:var(--soft);border:0;border-radius:22px;padding:10px 16px;width:100%;min-width:0}
+input[type=text],input[type=search],input[type=password]{background:var(--soft);border:0;border-radius:22px;padding:10px 16px;width:100%;min-width:0}
 #search{margin:0 16px 8px;width:auto}
 #list,#msgs{overflow-y:auto;flex:1}
 .row{display:flex;gap:12px;align-items:center;width:100%;padding:10px 16px;text-align:left}
@@ -44,6 +44,7 @@ input[type=text],input[type=search]{background:var(--soft);border:0;border-radiu
 small{align-self:center;color:var(--mute);margin:10px 0 4px}
 #seen{align-self:flex-end;margin:0}
 form{display:flex;gap:8px;padding:12px;align-items:center}
+#auth{flex-direction:column;align-items:stretch}
 .send{color:var(--me);font-weight:700}
 #back{display:none;font-size:24px}
 @media(max-width:700px){#app{grid-template-columns:100%}main{display:none}.open aside{display:none}.open main{display:flex}#back{display:block}}
@@ -51,9 +52,14 @@ form{display:flex;gap:8px;padding:12px;align-items:center}
 </head>
 <body>
 <section id="login">
-  <h1>Arveen's ChatAPP</h1>
+  <h1>Pingo</h1>
   <p>Private messages with your friends, in real time.</p>
-  <button class="primary" id="signin">Continue with Google</button>
+  <form id="auth">
+    <input type="text" id="user" placeholder="Username" aria-label="Username" autocomplete="username" autocapitalize="none" required>
+    <input type="password" id="pass" placeholder="Password (6+ characters)" aria-label="Password" autocomplete="current-password" minlength="6" required>
+    <button class="primary" id="signin">Log in</button>
+    <button id="signup" value="new">Create account</button>
+  </form>
   <p id="error" role="alert"></p>
 </section>
 
@@ -79,7 +85,7 @@ form{display:flex;gap:8px;padding:12px;align-items:center}
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, collection, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, limitToLast, serverTimestamp, arrayUnion, arrayRemove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // 1. PASTE YOUR FIREBASE CONFIG HERE (see README)
@@ -97,7 +103,8 @@ const firebaseConfig = {
 const $ = id => document.getElementById(id);
 if (firebaseConfig.apiKey === "PASTE_ME") {
   $("error").textContent = "Setup needed: paste your Firebase config into index.html (see README).";
-  $("signin").disabled = true;
+  $("signin").disabled = $("signup").disabled = true;
+  $("auth").onsubmit = e => e.preventDefault();
   throw new Error("Missing Firebase config");
 }
 const fb = initializeApp(firebaseConfig), auth = getAuth(fb), db = getFirestore(fb);
@@ -121,7 +128,23 @@ function make(tag, cls, text) {
 }
 const fail = e => alert("Something went wrong: " + e.message);
 
-$("signin").onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(e => $("error").textContent = e.message);
+// Firebase needs an email, so the username is turned into a hidden fake one
+const nameOf = user => user.email.split("@")[0];
+$("auth").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("user").value.trim().toLowerCase(), pass = $("pass").value;
+  if (!/^[a-z0-9_]{3,20}$/.test(name)) return $("error").textContent = "Username: 3 to 20 letters, numbers or _";
+  const action = e.submitter?.value === "new" ? createUserWithEmailAndPassword : signInWithEmailAndPassword;
+  $("error").textContent = "";
+  try {
+    await action(auth, name + "@pingo.example", pass);
+    $("pass").value = "";
+  } catch (err) {
+    $("error").textContent =
+      err.code === "auth/email-already-in-use" ? "That username is taken." :
+      err.code === "auth/invalid-credential" ? "Wrong username or password." : err.message;
+  }
+};
 $("signout").onclick = () => signOut(auth);
 $("back").onclick = () => closeChat();
 
@@ -131,11 +154,11 @@ onAuthStateChanged(auth, async user => {
   $("login").hidden = !!user; $("app").hidden = !user;
   if (!user) return;
   const mine = doc(db, "users", me.uid);
-  const ping = () => setDoc(mine, { name: me.displayName || "User", photo: me.photoURL || "", lastSeen: serverTimestamp() }).catch(fail);
+  const ping = () => setDoc(mine, { name: nameOf(me), photo: "", lastSeen: serverTimestamp() }).catch(fail);
   await ping();
   beat = setInterval(() => { ping(); renderList(); renderHeader(); }, 30000);
-  $("myname").textContent = me.displayName;
-  avatar($("myav"), { name: me.displayName, photo: me.photoURL });
+  $("myname").textContent = nameOf(me);
+  avatar($("myav"), { name: nameOf(me) });
   subs.push(onSnapshot(collection(db, "users"), s => {
     s.forEach(d => users[d.id] = read(d));
     renderList(); renderHeader();
