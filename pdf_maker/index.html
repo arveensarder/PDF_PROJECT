@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Turn a set of photos into a single PDF, right in your browser — no uploads, works offline.">
+<meta name="theme-color" content="#0a0c11">
+<meta name="color-scheme" content="dark">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230a0c11'/%3E%3Crect x='6' y='4' width='12' height='16' rx='1.5' fill='none' stroke='%23f2b544' stroke-width='1.8'/%3E%3Cpath d='M9 9h6M9 12.5h6M9 16h3.5' stroke='%23f2b544' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<title>PDF Creator by Photos — PDF Project</title>
+<link rel="stylesheet" href="../assets/styles.css">
+<style>
+.card-media { min-height: 110px; }
+.card-media img { object-fit: contain; }
+</style>
+</head>
+<body>
+
+<div class="shell">
+  <div class="topbar">
+    <a class="brand" href="../pdf_project.html">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M15 5 8 12l7 7" stroke="#f2b544" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="brand-name"><b>PDF Project</b></span>
+    </a>
+    <div class="tool-title">
+      <span class="eyebrow">Tool</span>
+      <h1>PDF Creator by Photos</h1>
+    </div>
+  </div>
+
+  <p class="page-heading">Add photos, drag to set their order, then export as a single PDF — one page per photo, sized to match the image.</p>
+
+  <div class="panel">
+    <div id="dropzone" class="dropzone">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M12 16V4M7 9l5-5 5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <div class="dz-title">Drop photos here, or click to browse</div>
+      <div class="dz-sub">JPG · PNG · WEBP · GIF — any image type</div>
+      <input type="file" id="fileInput" class="file-input-native" multiple accept="image/*" aria-label="Choose photos">
+    </div>
+
+    <div class="status-bar" id="statusBar" style="display:none;">
+      <span class="count-pill" id="countPill">0 photos</span>
+      <div class="toolbar-group">
+        <button class="btn btn-secondary btn-sm" id="clearBtn">Clear all</button>
+      </div>
+    </div>
+
+    <div class="grid" id="list"></div>
+
+    <div class="toolbar" id="exportBar" style="display:none; border-top: 1px dashed var(--border); border-bottom: none; margin-top: 22px; padding-top: 22px; margin-bottom: 0; padding-bottom: 0;">
+      <div class="toolbar-group">
+        <div class="field">
+          <label class="field-label" for="fileName">Output filename</label>
+          <input type="text" id="fileName" value="images.pdf">
+        </div>
+        <div class="field">
+          <label class="field-label" for="pageSizeSelect">Page size</label>
+          <select id="pageSizeSelect">
+            <option value="fit" selected>Fit to photo</option>
+            <option value="a4">A4</option>
+            <option value="letter">Letter</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn btn-primary" id="createPdf">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Create PDF
+      </button>
+    </div>
+
+    <div class="progress-line" id="progressLine" style="display:none;"><span id="progressFill" style="width:0%;"></span></div>
+  </div>
+
+  <div class="footnote">Drag, or use ‹ › to reorder<span class="dot">•</span>runs fully offline</div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="jspdf.umd.min.js"></script>
+<script src="../assets/app.js"></script>
+<script>
+const fileInput = document.getElementById("fileInput");
+const dropzone = document.getElementById("dropzone");
+const list = document.getElementById("list");
+const statusBar = document.getElementById("statusBar");
+const countPill = document.getElementById("countPill");
+const clearBtn = document.getElementById("clearBtn");
+const exportBar = document.getElementById("exportBar");
+const createBtn = document.getElementById("createPdf");
+const fileNameInput = document.getElementById("fileName");
+const pageSizeSelect = document.getElementById("pageSizeSelect");
+const progressLine = document.getElementById("progressLine");
+const progressFill = document.getElementById("progressFill");
+
+let items = [];      // { id, file, previewUrl }
+let draggedEl = null;
+
+dropzone.addEventListener("click", () => fileInput.click());
+
+["dragenter", "dragover"].forEach(evt =>
+    dropzone.addEventListener(evt, e => {
+        e.preventDefault();
+        dropzone.classList.add("drag-over");
+    })
+);
+["dragleave", "drop"].forEach(evt =>
+    dropzone.addEventListener(evt, e => {
+        e.preventDefault();
+        dropzone.classList.remove("drag-over");
+    })
+);
+dropzone.addEventListener("drop", e => {
+    const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith("image/"));
+    if (files.length) addFiles(files);
+});
+
+/* =====================
+   LOAD IMAGES (appends, doesn't replace — and re-selecting the same file works)
+===================== */
+fileInput.addEventListener("change", () => {
+    addFiles(Array.from(fileInput.files));
+    fileInput.value = ""; // allow re-selecting the same file later
+});
+
+function addFiles(files) {
+    if (!files.length) return;
+    // Object URLs just reference the original File's bytes — no base64
+    // copy, so adding dozens of large photos doesn't balloon memory the
+    // way reading every one into a data: URL up front used to.
+    const newItems = files.map(file => ({
+        id: crypto.randomUUID(),
+        file,
+        previewUrl: URL.createObjectURL(file)
+    }));
+    items = items.concat(newItems);
+    render();
+}
+
+/* =====================
+   RENDER UI
+===================== */
+function render() {
+    list.innerHTML = "";
+    statusBar.style.display = items.length ? "flex" : "none";
+    exportBar.style.display = items.length ? "flex" : "none";
+    countPill.textContent = `${items.length} photo${items.length === 1 ? "" : "s"}`;
+
+    items.forEach(item => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.draggable = true;
+        card.dataset.id = item.id;
+
+        const media = document.createElement("div");
+        media.className = "card-media";
+        media.innerHTML = `<img src="${item.previewUrl}" alt="">`;
+        card.appendChild(media);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.className = "card-remove";
+        removeBtn.title = "Remove photo";
+        removeBtn.setAttribute("aria-label", "Remove photo");
+        removeBtn.textContent = "✕";
+        removeBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            URL.revokeObjectURL(item.previewUrl);
+            items = items.filter(i => i.id !== item.id);
+            render();
+        });
+        card.appendChild(removeBtn);
+
+        const label = document.createElement("p");
+        label.className = "card-label";
+        label.textContent = item.file.name;
+        card.appendChild(label);
+
+        // move earlier / later — keyboard- and touch-friendly reorder,
+        // since HTML5 drag-and-drop (below) doesn't work on most mobile browsers
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        const moveLeftBtn = document.createElement("button");
+        moveLeftBtn.className = "btn btn-secondary btn-sm";
+        moveLeftBtn.title = "Move earlier";
+        moveLeftBtn.setAttribute("aria-label", "Move photo earlier");
+        moveLeftBtn.textContent = "‹";
+        moveLeftBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            moveSibling(card, -1);
+            syncArrayWithDOM();
+        });
+        const moveRightBtn = document.createElement("button");
+        moveRightBtn.className = "btn btn-secondary btn-sm";
+        moveRightBtn.title = "Move later";
+        moveRightBtn.setAttribute("aria-label", "Move photo later");
+        moveRightBtn.textContent = "›";
+        moveRightBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            moveSibling(card, 1);
+            syncArrayWithDOM();
+        });
+        actions.append(moveLeftBtn, moveRightBtn);
+        card.appendChild(actions);
+
+        card.addEventListener("dragstart", () => {
+            draggedEl = card;
+            card.classList.add("is-dragging");
+        });
+        card.addEventListener("dragend", () => {
+            card.classList.remove("is-dragging");
+            draggedEl = null;
+            syncArrayWithDOM();
+        });
+        card.addEventListener("dragover", e => {
+            e.preventDefault();
+            if (!draggedEl || draggedEl === card) return;
+            // Horizontal half of the hovered card decides before/after —
+            // a vertical-only midpoint check misplaces cards in this
+            // multi-column grid whenever the drop target is a different row.
+            const rect = card.getBoundingClientRect();
+            const before = (e.clientX - rect.left) < rect.width / 2;
+            if (before) card.before(draggedEl);
+            else card.after(draggedEl);
+        });
+
+        list.appendChild(card);
+    });
+}
+
+clearBtn.addEventListener("click", () => {
+    items.forEach(i => URL.revokeObjectURL(i.previewUrl));
+    items = [];
+    render();
+});
+
+/* =====================
+   KEEP ARRAY & UI IN SYNC
+===================== */
+function syncArrayWithDOM() {
+    const orderedIds = [...list.children].map(el => el.dataset.id);
+    items.sort((a, b) => orderedIds.indexOf(a.id) - orderedIds.indexOf(b.id));
+}
+
+/* =====================
+   CREATE PDF
+===================== */
+createBtn.addEventListener("click", async () => {
+    if (!items.length) {
+        showToast("Add at least one photo first.", true);
+        return;
+    }
+
+    createBtn.disabled = true;
+    progressLine.style.display = "block";
+    const originalHtml = createBtn.innerHTML;
+    const sizeMode = pageSizeSelect.value;
+
+    try {
+        const { jsPDF } = window.jspdf;
+        let pdf = null;
+
+        for (let i = 0; i < items.length; i++) {
+            createBtn.innerHTML = `<span class="spinner"></span>&nbsp; Adding ${i + 1}/${items.length}…`;
+            progressFill.style.width = `${Math.round(((i) / items.length) * 100)}%`;
+
+            const { imageData, format, width, height } = await prepareForPdf(items[i]);
+            const layout = computePageLayout(sizeMode, width, height);
+            // jsPDF defaults to portrait and — critically — will silently
+            // swap a landscape [width, height] pair to force width <= height
+            // if you don't tell it otherwise, which is what was clipping the
+            // right edge of landscape photos. Always pass orientation explicitly.
+            const orientation = layout.pageWidth > layout.pageHeight ? "l" : "p";
+
+            if (i === 0) {
+                pdf = new jsPDF({ orientation, unit: "pt", format: [layout.pageWidth, layout.pageHeight] });
+            } else {
+                pdf.addPage([layout.pageWidth, layout.pageHeight], orientation);
+            }
+
+            if (layout.offsetX || layout.offsetY) {
+                // A4/Letter mode letterboxes the photo — paint the page
+                // white first so the margin isn't transparent/black.
+                pdf.setFillColor(255, 255, 255);
+                pdf.rect(0, 0, layout.pageWidth, layout.pageHeight, "F");
+            }
+
+            pdf.addImage(imageData, format, layout.offsetX, layout.offsetY, layout.drawW, layout.drawH);
+        }
+
+        progressFill.style.width = "100%";
+        const rawName = fileNameInput.value.trim() || "images.pdf";
+        const finalName = rawName.toLowerCase().endsWith(".pdf") ? rawName : `${rawName}.pdf`;
+        pdf.save(finalName);
+        showToast("PDF downloaded.");
+    } catch (err) {
+        showToast("Something went wrong while building the PDF.", true);
+    } finally {
+        createBtn.disabled = false;
+        createBtn.innerHTML = originalHtml;
+        setTimeout(() => { progressLine.style.display = "none"; progressFill.style.width = "0%"; }, 500);
+    }
+});
+
+/* =====================
+   HELPERS
+===================== */
+
+/* Loads the image and, for formats jsPDF can embed directly (JPEG/PNG),
+   hands back the live <img> itself — no base64 round-trip. Anything else
+   (WEBP, GIF, BMP, AVIF, ...) gets re-encoded once via canvas, and the
+   canvas is passed straight to jsPDF instead of a data: URL string. */
+function prepareForPdf(item) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+            const width = img.naturalWidth, height = img.naturalHeight;
+            if (item.file.type === "image/jpeg") {
+                resolve({ imageData: img, format: "JPEG", width, height });
+                return;
+            }
+            if (item.file.type === "image/png") {
+                resolve({ imageData: img, format: "PNG", width, height });
+                return;
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0);
+            resolve({ imageData: canvas, format: "PNG", width, height });
+        };
+        img.onerror = () => reject(new Error("image failed to load"));
+        img.src = item.previewUrl;
+    });
+}
+
+const PAGE_SIZES_PT = { a4: [595.28, 841.89], letter: [612, 792] };
+
+/* "fit" keeps the historical behavior (one page sized exactly to the
+   photo). "a4"/"letter" pick portrait or landscape to match the photo
+   and center it on the page with a small margin. */
+function computePageLayout(mode, width, height) {
+    if (mode === "fit") {
+        const pxToPt = 0.75;
+        const w = width * pxToPt, h = height * pxToPt;
+        return { pageWidth: w, pageHeight: h, drawW: w, drawH: h, offsetX: 0, offsetY: 0 };
+    }
+    const base = PAGE_SIZES_PT[mode] || PAGE_SIZES_PT.a4;
+    const landscape = width > height;
+    const pageWidth = landscape ? base[1] : base[0];
+    const pageHeight = landscape ? base[0] : base[1];
+    const margin = 24;
+    const maxW = pageWidth - margin * 2;
+    const maxH = pageHeight - margin * 2;
+    const scale = Math.min(maxW / width, maxH / height);
+    const drawW = width * scale;
+    const drawH = height * scale;
+    return {
+        pageWidth, pageHeight, drawW, drawH,
+        offsetX: (pageWidth - drawW) / 2,
+        offsetY: (pageHeight - drawH) / 2
+    };
+}
+</script>
+
+</body>
+</html>

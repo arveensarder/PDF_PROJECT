@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Extract PDF pages as PNG or JPG images, entirely in your browser — no uploads, works offline.">
+<meta name="theme-color" content="#0a0c11">
+<meta name="color-scheme" content="dark">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230a0c11'/%3E%3Crect x='6' y='4' width='12' height='16' rx='1.5' fill='none' stroke='%23f2b544' stroke-width='1.8'/%3E%3Cpath d='M9 9h6M9 12.5h6M9 16h3.5' stroke='%23f2b544' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<title>Extract Photos from PDF — PDF Project</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+
+<div class="shell">
+  <div class="topbar">
+    <a class="brand" href="../pdf_project.html">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M15 5 8 12l7 7" stroke="#f2b544" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="brand-name"><b>PDF Project</b></span>
+    </a>
+    <div class="tool-title">
+      <span class="eyebrow">Tool</span>
+      <h1>Extract Photos from PDF</h1>
+    </div>
+  </div>
+
+  <p class="page-heading">Load a PDF, pick which pages you want, and export them as separate PNG or JPG images.</p>
+
+  <div class="panel">
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <button class="btn btn-secondary" id="chooseBtn" aria-label="Choose a PDF file">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3M12 3v12M7 8l5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Choose PDF
+        </button>
+        <input type="file" id="pdfInput" class="file-input-native" accept="application/pdf">
+        <span class="count-pill" id="fileNamePill" style="display:none;"></span>
+      </div>
+      <div class="toolbar-group">
+        <div class="field">
+          <label class="field-label" for="formatSelect">Format</label>
+          <select id="formatSelect">
+              <option value="png">PNG</option>
+              <option value="jpeg">JPG</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label" for="qualitySelect">Resolution</label>
+          <select id="qualitySelect">
+              <option value="1">Low (1x)</option>
+              <option value="2" selected>Medium (2x)</option>
+              <option value="4">High (4x)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="status-bar" id="statusBar" style="display:none;">
+      <div class="toolbar-group">
+        <button class="btn btn-secondary btn-sm" id="selectAllBtn">Select all</button>
+        <button class="btn btn-secondary btn-sm" id="selectNoneBtn">Select none</button>
+        <span class="count-pill" id="selectedCount">0 selected</span>
+        <span class="count-pill" id="loadingPill" style="display:none;"><span class="spinner"></span>&nbsp; Rendering…</span>
+      </div>
+      <button class="btn btn-primary" id="downloadSelectedBtn" disabled>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Download Selected as ZIP
+      </button>
+    </div>
+
+    <div class="grid" id="pageList">
+      <div class="empty-state" id="emptyState">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none"><rect x="5" y="3" width="14" height="18" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M8 8h8M8 12h8M8 16h5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <div>No PDF loaded yet — choose a file to see its pages here.</div>
+      </div>
+    </div>
+
+    <div class="progress-line" id="progressLine" style="display:none;"><span id="progressFill" style="width:0%;"></span></div>
+  </div>
+
+  <div class="footnote">Select pages<span class="dot">•</span>choose PNG or JPG<span class="dot">•</span>runs fully offline</div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="pdf.min.js"></script>
+<script src="../assets/app.js"></script>
+<script src="../assets/zip-lite.js"></script>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+
+const pdfInput = document.getElementById("pdfInput");
+const chooseBtn = document.getElementById("chooseBtn");
+const fileNamePill = document.getElementById("fileNamePill");
+const pageList = document.getElementById("pageList");
+const emptyState = document.getElementById("emptyState");
+const statusBar = document.getElementById("statusBar");
+const selectedCountEl = document.getElementById("selectedCount");
+const loadingPill = document.getElementById("loadingPill");
+const formatSelect = document.getElementById("formatSelect");
+const qualitySelect = document.getElementById("qualitySelect");
+const selectAllBtn = document.getElementById("selectAllBtn");
+const selectNoneBtn = document.getElementById("selectNoneBtn");
+const downloadSelectedBtn = document.getElementById("downloadSelectedBtn");
+const progressLine = document.getElementById("progressLine");
+const progressFill = document.getElementById("progressFill");
+
+let pdfJsDoc = null;
+let pages = [];         // { index, selected }
+let pdfBaseName = "page";
+let renderToken = 0;    // guards against a stale render if a new PDF is chosen mid-render
+
+chooseBtn.addEventListener("click", () => pdfInput.click());
+
+/* =====================
+   LOAD PDF
+===================== */
+pdfInput.addEventListener("change", async () => {
+    const file = pdfInput.files[0];
+    if (!file) return;
+
+    const myToken = ++renderToken;
+    pdfBaseName = file.name.replace(/\.pdf$/i, "") || "page";
+    fileNamePill.style.display = "inline-block";
+    fileNamePill.textContent = file.name;
+
+    try {
+        const arrayBuffer = await file.arrayBuffer();
+        const loaded = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        if (myToken !== renderToken) return; // a newer file was chosen while loading
+
+        pdfJsDoc = loaded;
+        pages = [];
+        for (let i = 0; i < pdfJsDoc.numPages; i++) pages.push({ index: i, selected: true });
+
+        await renderThumbnails(myToken);
+        updateSelectionUI();
+    } catch (err) {
+        showToast("Couldn't read that PDF — it may be corrupted or password-protected.", true);
+    } finally {
+        pdfInput.value = ""; // allow re-selecting the same file later
+    }
+});
+
+/* =====================
+   RENDER THUMBNAILS (low-res previews)
+===================== */
+async function renderThumbnails(myToken) {
+    pageList.innerHTML = "";
+
+    if (!pages.length) {
+        pageList.appendChild(emptyState);
+        statusBar.style.display = "none";
+        return;
+    }
+
+    statusBar.style.display = "flex";
+    loadingPill.style.display = "inline-flex";
+
+    // Build every card synchronously first so the grid appears immediately.
+    const toRender = [];
+    for (const pageData of pages) {
+        const card = document.createElement("div");
+        card.className = "card is-selected";
+        card.dataset.index = pageData.index;
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "card-check";
+        checkbox.checked = true;
+        checkbox.setAttribute("aria-label", `Select page ${pageData.index + 1}`);
+        checkbox.addEventListener("change", () => {
+            pageData.selected = checkbox.checked;
+            card.classList.toggle("is-selected", checkbox.checked);
+            updateSelectionUI();
+        });
+        card.appendChild(checkbox);
+
+        const media = document.createElement("div");
+        media.className = "card-media";
+        media.innerHTML = `<div class="skeleton" style="width:100%;height:120px;"></div>`;
+        card.appendChild(media);
+
+        const label = document.createElement("p");
+        label.className = "card-label";
+        label.textContent = `Page ${pageData.index + 1}`;
+        card.appendChild(label);
+
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        const downloadBtn = document.createElement("button");
+        downloadBtn.className = "btn btn-secondary btn-sm";
+        downloadBtn.textContent = "Download";
+        downloadBtn.addEventListener("click", () => downloadPage(pageData.index, downloadBtn));
+        actions.appendChild(downloadBtn);
+        card.appendChild(actions);
+
+        pageList.appendChild(card);
+        toRender.push({ pageData, media });
+    }
+
+    // Cap concurrent rasterization — a huge PDF shouldn't try to render
+    // every page's canvas at the same instant.
+    await runWithConcurrency(toRender, async ({ pageData, media }) => {
+        if (myToken !== renderToken) return;
+        try {
+            await renderThumbnail(pageData, media);
+        } catch {
+            if (myToken === renderToken) {
+                media.innerHTML = `<div style="padding:20px;font-size:11px;color:var(--text-faint);">Preview failed</div>`;
+            }
+        }
+    }, 4);
+
+    if (myToken === renderToken) loadingPill.style.display = "none";
+}
+
+async function renderThumbnail(pageData, media) {
+    const pdfPage = await pdfJsDoc.getPage(pageData.index + 1);
+    const viewport = pdfPage.getViewport({ scale: 0.4 });
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    await pdfPage.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    media.innerHTML = "";
+    media.appendChild(canvas);
+}
+
+/* =====================
+   SELECTION HELPERS
+===================== */
+function updateSelectionUI() {
+    const count = pages.filter(p => p.selected).length;
+    selectedCountEl.textContent = `${count} selected`;
+    downloadSelectedBtn.disabled = count === 0;
+}
+
+selectAllBtn.addEventListener("click", () => {
+    pages.forEach(p => p.selected = true);
+    document.querySelectorAll(".card").forEach(c => {
+        c.classList.add("is-selected");
+        const cb = c.querySelector(".card-check");
+        if (cb) cb.checked = true;
+    });
+    updateSelectionUI();
+});
+
+selectNoneBtn.addEventListener("click", () => {
+    pages.forEach(p => p.selected = false);
+    document.querySelectorAll(".card").forEach(c => {
+        c.classList.remove("is-selected");
+        const cb = c.querySelector(".card-check");
+        if (cb) cb.checked = false;
+    });
+    updateSelectionUI();
+});
+
+/* =====================
+   RENDER A PAGE AT EXPORT QUALITY
+===================== */
+async function renderPageToDataURL(pageIndex) {
+    const scale = parseFloat(qualitySelect.value);
+    const format = formatSelect.value;
+
+    const pdfPage = await pdfJsDoc.getPage(pageIndex + 1);
+    const viewport = pdfPage.getViewport({ scale });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const context = canvas.getContext("2d");
+
+    if (format === "jpeg") {
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    await pdfPage.render({ canvasContext: context, viewport }).promise;
+
+    const mime = format === "jpeg" ? "image/jpeg" : "image/png";
+    const quality = format === "jpeg" ? 0.92 : undefined;
+    return canvas.toDataURL(mime, quality);
+}
+
+function triggerDownload(dataURL, filename) {
+    const a = document.createElement("a");
+    a.href = dataURL;
+    a.download = filename;
+    a.click();
+}
+
+/* =====================
+   DOWNLOAD SINGLE PAGE
+===================== */
+async function downloadPage(pageIndex, triggerBtn) {
+    const format = formatSelect.value;
+    const ext = format === "jpeg" ? "jpg" : "png";
+    const originalText = triggerBtn ? triggerBtn.textContent : null;
+    if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = "…"; }
+    try {
+        const dataURL = await renderPageToDataURL(pageIndex);
+        triggerDownload(dataURL, `${pdfBaseName}_page${pageIndex + 1}.${ext}`);
+    } catch {
+        showToast(`Couldn't export page ${pageIndex + 1}.`, true);
+    } finally {
+        if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = originalText; }
+    }
+}
+
+/* =====================
+   DOWNLOAD SELECTED PAGES AS A ZIP
+   (a single file, instead of firing N separate downloads that browsers
+   often throttle or block as a popup storm past 3-4 in a row)
+===================== */
+function dataURLToBytes(dataURL) {
+    const binary = atob(dataURL.split(",")[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+}
+
+downloadSelectedBtn.addEventListener("click", async () => {
+    const selected = pages.filter(p => p.selected);
+    if (!selected.length) return;
+
+    downloadSelectedBtn.disabled = true;
+    progressLine.style.display = "block";
+    const originalHtml = downloadSelectedBtn.innerHTML;
+
+    try {
+        const format = formatSelect.value;
+        const ext = format === "jpeg" ? "jpg" : "png";
+        const files = [];
+
+        for (let i = 0; i < selected.length; i++) {
+            downloadSelectedBtn.innerHTML = `<span class="spinner"></span>&nbsp; Rendering ${i + 1}/${selected.length}…`;
+            progressFill.style.width = `${Math.round((i / selected.length) * 100)}%`;
+            const dataURL = await renderPageToDataURL(selected[i].index);
+            files.push({ name: `${pdfBaseName}_page${selected[i].index + 1}.${ext}`, data: dataURLToBytes(dataURL) });
+        }
+
+        progressFill.style.width = "100%";
+        downloadSelectedBtn.innerHTML = `<span class="spinner"></span>&nbsp; Zipping…`;
+        const blob = createZip(files);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${pdfBaseName}_pages.zip`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`${files.length} image${files.length === 1 ? "" : "s"} zipped and downloaded.`);
+    } catch (err) {
+        showToast("Something went wrong while building the ZIP.", true);
+    } finally {
+        downloadSelectedBtn.innerHTML = originalHtml;
+        downloadSelectedBtn.disabled = false;
+        setTimeout(() => { progressLine.style.display = "none"; progressFill.style.width = "0%"; }, 500);
+    }
+});
+</script>
+
+</body>
+</html>
